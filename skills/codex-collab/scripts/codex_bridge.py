@@ -25,10 +25,62 @@ except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
 
-BRIDGE_VERSION = "1.0.2"
+BRIDGE_VERSION = "1.0.3"
 SUPPORTED_CODEX_CLI_MIN = "0.177.0"
 TESTED_CODEX_CLI_RANGE = ">=0.177.0, <0.180.0"
+DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
+DEFAULT_REASONING_EFFORT = "high"
 SESSION_DB_FILENAME = ".antigravity-codex-collab-sessions.sqlite"
+
+_MODEL_ALIASES: dict[str, str] = {
+    "6.3 astra": "gpt-6.3-astra",
+    "6.3-astra": "gpt-6.3-astra",
+    "gpt 6.3 astra": "gpt-6.3-astra",
+    "gpt-6.3-astra": "gpt-6.3-astra",
+    "6.2 astra": "gpt-6.2-astra",
+    "6.2-astra": "gpt-6.2-astra",
+    "gpt 6.2 astra": "gpt-6.2-astra",
+    "gpt-6.2-astra": "gpt-6.2-astra",
+}
+
+_EFFORT_ALIASES: dict[str, str] = {
+    "低": "low",
+    "中": "medium",
+    "高": "high",
+    "超高": "xhigh",
+    "极高": "xhigh",
+    "最高": "max",
+}
+
+
+def normalize_model_name(model: str | None = None) -> str:
+    """Resolve Codex model ID with default `gpt-6.3-astra` and friendly alias support."""
+    if model is not None and model.strip():
+        raw = model.strip()
+    else:
+        env_val = os.environ.get("CODEX_COLLAB_MODEL", "").strip()
+        raw = env_val if env_val else DEFAULT_CODEX_MODEL
+
+    collapsed = " ".join(raw.split())
+    lowered = collapsed.lower()
+    if lowered in ("inherit", "config", "default"):
+        return ""
+    return _MODEL_ALIASES.get(lowered, collapsed)
+
+
+def normalize_reasoning_effort(effort: str | None = None) -> str:
+    """Resolve Codex reasoning effort with default `high` and Chinese/English aliases."""
+    if effort is not None and effort.strip():
+        raw = effort.strip()
+    else:
+        env_val = os.environ.get("CODEX_COLLAB_REASONING_EFFORT", "").strip()
+        raw = env_val if env_val else DEFAULT_REASONING_EFFORT
+
+    collapsed = " ".join(raw.split())
+    lowered = collapsed.lower()
+    if lowered in ("inherit", "config", "default"):
+        return ""
+    return _EFFORT_ALIASES.get(collapsed, _EFFORT_ALIASES.get(lowered, lowered))
 
 CLIENT_INFO = {
     "name": "antigravity-codex-bridge",
@@ -696,7 +748,9 @@ class AppServerClient:
             },
         )
 
-    def start_thread(self, cwd: str, project_id: str | None) -> str:
+    def start_thread(
+        self, cwd: str, project_id: str | None, model: str = ""
+    ) -> str:
         params: dict[str, Any] = {
             "cwd": cwd,
             "approvalPolicy": "never",
@@ -705,19 +759,23 @@ class AppServerClient:
         }
         if project_id:
             params["projectId"] = project_id
+        if model:
+            params["model"] = model
         result = self.request("thread/start", params)
         return result["thread"]["id"]
 
-    def resume_thread(self, thread_id: str, cwd: str) -> dict[str, Any]:
-        res = self.request(
-            "thread/resume",
-            {
-                "threadId": thread_id,
-                "cwd": cwd,
-                "approvalPolicy": "never",
-                "sandbox": "workspace-write",
-            },
-        )
+    def resume_thread(
+        self, thread_id: str, cwd: str, model: str = ""
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "threadId": thread_id,
+            "cwd": cwd,
+            "approvalPolicy": "never",
+            "sandbox": "workspace-write",
+        }
+        if model:
+            params["model"] = model
+        res = self.request("thread/resume", params)
         if isinstance(res, dict) and isinstance(res.get("thread"), dict):
             return res["thread"]
         return {"id": thread_id}
@@ -751,6 +809,7 @@ class AppServerClient:
         timeout: float = 0,
         idle_timeout: float = 1800,
         quiet: bool = False,
+        model: str = "",
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "threadId": thread_id,
@@ -758,11 +817,14 @@ class AppServerClient:
             "approvalPolicy": "never",
             "input": [{"type": "text", "text": prompt, "text_elements": []}],
         }
+        if model:
+            params["model"] = model
         if effort:
             params["effort"] = effort
         self.request("turn/start", params)
         _log_progress(
-            f"turn started on thread {thread_id} (effort={effort or 'default'})",
+            f"turn started on thread {thread_id} "
+            f"(model={model or 'config'}, effort={effort or 'config'})",
             quiet=quiet,
         )
 
@@ -1562,7 +1624,7 @@ def run_task(
     user_prompt: str,
     project_name: str | None = None,
     mode: str = "test-and-supplement",
-    reasoning_effort: str = "high",
+    reasoning_effort: str | None = None,
     reuse_thread: str | None = None,
     task_key: str | None = None,
     reuse_latest: bool = False,
@@ -1570,6 +1632,7 @@ def run_task(
     timeout: float = 0,
     idle_timeout: float = 1800,
     quiet: bool = False,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """Ensure the Codex project exists and run a visible interactive turn."""
     codex_exe = find_codex_exe()
@@ -1578,6 +1641,8 @@ def run_task(
     desktop_running = is_codex_desktop_running()
     effective_task_key = _get_effective_task_key(task_key)
     ambient_conv_id = _get_ambient_conversation_id()
+    resolved_model = normalize_model_name(model)
+    resolved_effort = normalize_reasoning_effort(reasoning_effort)
     warnings: list[str] = []
 
     codex_args: list[str] = [
@@ -1586,6 +1651,10 @@ def run_task(
         "-c",
         "mcp_servers.node_repl.enabled=false",
     ]
+    if resolved_model:
+        codex_args.extend(["-c", f'model="{resolved_model}"'])
+    if resolved_effort:
+        codex_args.extend(["-c", f'model_reasoning_effort="{resolved_effort}"'])
     if os.name == "nt":
         codex_args.extend(["-c", "features.prefer_mxc=true"])
 
@@ -1652,7 +1721,9 @@ def run_task(
 
         if candidate_id:
             try:
-                resumed_meta = srv.resume_thread(candidate_id, norm_ws)
+                resumed_meta = srv.resume_thread(
+                    candidate_id, norm_ws, model=resolved_model
+                )
                 thread_id = str(resumed_meta.get("id") or candidate_id)
                 thread_title = resumed_meta.get("name") or saved_title
                 thread_reused = True
@@ -1670,7 +1741,9 @@ def run_task(
                 resolution = "recreated-after-missing"
 
         if not candidate_id:
-            thread_id = srv.start_thread(norm_ws, project_info["id"])
+            thread_id = srv.start_thread(
+                norm_ws, project_info["id"], model=resolved_model
+            )
             thread_title = derive_thread_title(user_prompt)
             thread_reused = False
             try:
@@ -1712,10 +1785,11 @@ def run_task(
                 thread_id=thread_id,
                 cwd=norm_ws,
                 prompt=full_prompt,
-                effort=reasoning_effort.strip() if reasoning_effort else "",
+                effort=resolved_effort,
                 timeout=timeout,
                 idle_timeout=idle_timeout,
                 quiet=quiet,
+                model=resolved_model,
             )
         except TurnTimeoutError as exc:
             timed_out = True
@@ -1766,6 +1840,8 @@ def run_task(
         "threadReused": thread_reused,
         "threadResolution": resolution,
         "taskKey": effective_task_key,
+        "model": resolved_model or None,
+        "reasoningEffort": resolved_effort or None,
         "exitCode": exit_code,
         "turnStatus": turn_res["status"],
         "commandsExecuted": turn_res["commandsExecuted"],
@@ -1802,6 +1878,9 @@ def run_doctor() -> dict[str, Any]:
         "bridgeVersion": BRIDGE_VERSION,
         "supportedCodexCliMin": SUPPORTED_CODEX_CLI_MIN,
         "testedCodexCliRange": TESTED_CODEX_CLI_RANGE,
+        "defaultModel": DEFAULT_CODEX_MODEL,
+        "defaultReasoningEffort": DEFAULT_REASONING_EFFORT,
+        "defaultModelAvailable": None,
         "platform": platform.platform(),
         "pythonVersion": platform.python_version(),
         "codexHome": codex_home,
@@ -1831,6 +1910,20 @@ def run_doctor() -> dict[str, Any]:
     try:
         with AppServerClient(codex_exe, timeout=20.0) as srv:
             projects = srv.list_projects()
+            try:
+                models_res = srv.request("model/list", {}) or {}
+                models_data = models_res.get("data")
+                if isinstance(models_data, list):
+                    report["defaultModelAvailable"] = any(
+                        isinstance(m, dict)
+                        and (
+                            m.get("id") == DEFAULT_CODEX_MODEL
+                            or m.get("model") == DEFAULT_CODEX_MODEL
+                        )
+                        for m in models_data
+                    )
+            except Exception:
+                pass
         report["appServerReachable"] = True
         report["projectCount"] = len(projects)
         report["ok"] = True
@@ -1892,9 +1985,21 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Execution mode for Codex.",
     )
     run_p.add_argument(
+        "--model",
+        default=None,
+        help=(
+            f"Codex model ID or alias (default: {DEFAULT_CODEX_MODEL} / 6.3 Astra; "
+            "pass 'inherit' to use config.toml)."
+        ),
+    )
+    run_p.add_argument(
         "--reasoning-effort",
-        default="high",
-        help="Codex reasoning effort (default: high).",
+        default=None,
+        help=(
+            f"Codex reasoning effort (default: {DEFAULT_REASONING_EFFORT} / 高; "
+            "supports low/medium/high/xhigh/max/ultra/persistent or 低/中/高/超高; "
+            "pass 'inherit' to use config.toml)."
+        ),
     )
     run_p.add_argument(
         "--task-key",
@@ -1977,6 +2082,7 @@ def main(argv: list[str] | None = None) -> int:
             user_prompt=prompt_text,
             project_name=args.project_name,
             mode=args.mode,
+            model=args.model,
             reasoning_effort=args.reasoning_effort,
             reuse_thread=args.reuse_thread,
             task_key=args.task_key,

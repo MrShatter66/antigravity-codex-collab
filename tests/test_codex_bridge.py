@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -21,6 +22,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+import codex_collab  # noqa: E402
 from codex_collab import bridge, installer  # noqa: E402
 
 
@@ -119,6 +121,139 @@ class TestVersionAndProxyHelpers(unittest.TestCase):
             env = bridge.build_codex_env(os.path.abspath("codex"))
         self.assertEqual(env["HTTP_PROXY"], "http://127.0.0.1:8080")
         self.assertEqual(env["NO_PROXY"], "localhost,127.0.0.1,::1")
+
+
+class TestModelAndReasoningDefaults(unittest.TestCase):
+    def test_public_defaults_match_bridge(self) -> None:
+        for name, expected in (
+            ("DEFAULT_CODEX_MODEL", "gpt-6.3-astra"),
+            ("DEFAULT_REASONING_EFFORT", "high"),
+        ):
+            with self.subTest(name=name):
+                self.assertIn(name, codex_collab.__all__)
+                self.assertEqual(getattr(codex_collab, name), expected)
+                self.assertEqual(getattr(bridge, name), expected)
+
+    def test_normalize_model_and_reasoning_effort_defaults_and_aliases(self) -> None:
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("CODEX_COLLAB_MODEL", "CODEX_COLLAB_REASONING_EFFORT")
+        }
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(bridge.normalize_model_name(None), "gpt-6.3-astra")
+            self.assertEqual(bridge.normalize_model_name("6.3 Astra"), "gpt-6.3-astra")
+            self.assertEqual(bridge.normalize_model_name("GPT-6.3-Astra"), "gpt-6.3-astra")
+            self.assertEqual(bridge.normalize_model_name("inherit"), "")
+
+            self.assertEqual(bridge.normalize_reasoning_effort(None), "high")
+            self.assertEqual(bridge.normalize_reasoning_effort("高"), "high")
+            self.assertEqual(bridge.normalize_reasoning_effort("超高"), "xhigh")
+            self.assertEqual(bridge.normalize_reasoning_effort("inherit"), "")
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CODEX_COLLAB_MODEL": "6.2-astra",
+                "CODEX_COLLAB_REASONING_EFFORT": "中",
+            },
+            clear=False,
+        ):
+            self.assertEqual(bridge.normalize_model_name(None), "gpt-6.2-astra")
+            self.assertEqual(bridge.normalize_reasoning_effort(None), "medium")
+
+    def test_blank_arguments_fall_back_to_environment_then_defaults(self) -> None:
+        for model, effort, expected_model, expected_effort in (
+            ("  GPT\t6.2   ASTRA ", " 中\n", "gpt-6.2-astra", "medium"),
+            (" \t", "\n ", "gpt-6.3-astra", "high"),
+        ):
+            env = {"CODEX_COLLAB_MODEL": model, "CODEX_COLLAB_REASONING_EFFORT": effort}
+            with mock.patch.dict(os.environ, env):
+                for blank in (None, "", " \t\n\u3000"):
+                    with self.subTest(env=env, blank=blank):
+                        self.assertEqual(bridge.normalize_model_name(blank), expected_model)
+                        self.assertEqual(bridge.normalize_reasoning_effort(blank), expected_effort)
+
+    def test_explicit_aliases_and_custom_values_override_environment(self) -> None:
+        env = {"CODEX_COLLAB_MODEL": "env-model", "CODEX_COLLAB_REASONING_EFFORT": "low"}
+        with mock.patch.dict(os.environ, env):
+            for raw, expected in (
+                (" GPT\t6.3  AsTrA ", "gpt-6.3-astra"),
+                ("6.3-ASTRA", "gpt-6.3-astra"),
+                (" 6.2\u3000ASTRA ", "gpt-6.2-astra"),
+                ("GPT-6.2-ASTRA", "gpt-6.2-astra"),
+                ("  Vendor/Custom-X\t Preview  ", "Vendor/Custom-X Preview"),
+            ):
+                with self.subTest(model=raw):
+                    self.assertEqual(bridge.normalize_model_name(raw), expected)
+            for raw, expected in (
+                (" 低 ", "low"), ("中", "medium"), (" 高\t", "high"),
+                ("超高", "xhigh"), ("极高", "xhigh"), ("最高", "max"),
+                (" XHiGh\n", "xhigh"), ("ULTRA", "ultra"), ("Persistent", "persistent"),
+            ):
+                with self.subTest(effort=raw):
+                    self.assertEqual(bridge.normalize_reasoning_effort(raw), expected)
+
+    def test_inheritance_keywords_from_arguments_and_environment(self) -> None:
+        for token in (" InHeRiT ", "\tCONFIG", "Default\n"):
+            with self.subTest(token=token), mock.patch.dict(os.environ, {
+                "CODEX_COLLAB_MODEL": "6.2 Astra", "CODEX_COLLAB_REASONING_EFFORT": "中",
+            }):
+                self.assertEqual(bridge.normalize_model_name(token), "")
+                self.assertEqual(bridge.normalize_reasoning_effort(token), "")
+                os.environ["CODEX_COLLAB_MODEL"] = token
+                os.environ["CODEX_COLLAB_REASONING_EFFORT"] = token
+                self.assertEqual(bridge.normalize_model_name(), "")
+                self.assertEqual(bridge.normalize_reasoning_effort(), "")
+
+
+class TestDoctorModelAvailability(unittest.TestCase):
+    def _check_availability(self, response: dict | Exception, expected: bool | None) -> None:
+        version = {"parsed": "0.178.0", "compatible": True, "warning": None}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(bridge, "get_codex_home", return_value=tmp),
+            mock.patch.object(bridge, "find_codex_exe", return_value=sys.executable),
+            mock.patch.object(bridge, "is_codex_desktop_running", return_value=False),
+            mock.patch.object(bridge, "_check_codex_version", return_value=version),
+            mock.patch.object(bridge, "AppServerClient", autospec=True) as client,
+            mock.patch.dict(os.environ, {
+                "CODEX_COLLAB_MODEL": "6.2 Astra", "CODEX_COLLAB_REASONING_EFFORT": "低",
+            }),
+        ):
+            server = client.return_value.__enter__.return_value
+            server.list_projects.return_value = [{"id": "project-1"}]
+            server.request.side_effect = [response]
+            report = bridge.run_doctor()
+
+        server.request.assert_called_once_with("model/list", {})
+        self.assertTrue(report["ok"])
+        self.assertTrue(report["appServerReachable"])
+        self.assertEqual(report["projectCount"], 1)
+        self.assertEqual(report["defaultModel"], "gpt-6.3-astra")
+        self.assertEqual(report["defaultReasoningEffort"], "high")
+        self.assertIs(report["defaultModelAvailable"], expected)
+
+    def test_model_list_matches_either_id_or_model(self) -> None:
+        for field in ("id", "model"):
+            with self.subTest(field=field):
+                entry = {"id": "other", "model": "other", field: "gpt-6.3-astra"}
+                self._check_availability({"data": [None, {"id": "other"}, entry]}, True)
+
+    def test_empty_list_and_similar_models_do_not_match(self) -> None:
+        self._check_availability({"data": []}, False)
+        self._check_availability({"data": [
+            {"id": "gpt-6.3-astra-preview"}, {"model": "gpt-6.2-astra"},
+            {"name": "gpt-6.3-astra"}, "gpt-6.3-astra",
+        ]}, False)
+
+    def test_unsupported_model_list_preserves_server_health(self) -> None:
+        self._check_availability(RuntimeError("model/list unsupported"), None)
+
+    def test_missing_or_malformed_model_data_is_unknown(self) -> None:
+        for response in ({}, {"data": None}, {"data": {"id": "gpt-6.3-astra"}}):
+            with self.subTest(response=response):
+                self._check_availability(response, None)
 
 
 class TestGlobalStateFaultTolerance(unittest.TestCase):
@@ -561,6 +696,242 @@ class TestMockAppServerJsonRpc(unittest.TestCase):
                 self.assertEqual(rc_q, 0)
                 self.assertTrue(json.loads(quiet_out.getvalue())["ok"])
                 self.assertEqual(quiet_err.getvalue(), "")
+
+    @contextlib.contextmanager
+    def _mock_model_server(self) -> Iterator[tuple[Path, list[list[str]], Path]]:
+        with tempfile.TemporaryDirectory() as tmp:
+            rpc_log = Path(tmp) / "rpc_calls.jsonl"
+            mock_server_code = textwrap.dedent(
+                f"""
+                import json, sys
+
+                LOG_PATH = {str(rpc_log)!r}
+
+                def record(entry):
+                    with open(LOG_PATH, "a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(entry) + "\\n")
+
+                for raw in sys.stdin:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    msg = json.loads(line)
+                    req_id = msg.get("id")
+                    method = msg.get("method")
+                    params = msg.get("params") or {{}}
+                    if req_id is None:
+                        continue
+                    if method in ("thread/start", "thread/resume", "turn/start"):
+                        record({{"method": method, "params": params}})
+                    if method == "initialize":
+                        print(json.dumps({{"id": req_id, "result": {{"serverInfo": {{"name": "mock"}}}}}}), flush=True)
+                    elif method == "project/list":
+                        print(json.dumps({{"id": req_id, "result": {{"data": [], "nextCursor": None}}}}), flush=True)
+                    elif method == "project/create":
+                        proj = {{"id": "proj-m-1", "name": params["name"], "roots": params["roots"]}}
+                        print(json.dumps({{"id": req_id, "result": {{"project": proj}}}}), flush=True)
+                    elif method == "thread/start":
+                        print(json.dumps({{"id": req_id, "result": {{"thread": {{"id": "thr-model-1"}}}}}}), flush=True)
+                    elif method == "thread/resume":
+                        print(json.dumps({{"id": req_id, "result": {{"thread": {{"id": params["threadId"]}}}}}}), flush=True)
+                    elif method in ("thread/name/set", "thread/metadata/update"):
+                        print(json.dumps({{"id": req_id, "result": {{}}}}), flush=True)
+                    elif method == "turn/start":
+                        tid = params["threadId"]
+                        print(json.dumps({{"id": req_id, "result": {{"turn": {{"id": "turn-m"}}}}}}), flush=True)
+                        print(json.dumps({{
+                            "method": "item/completed",
+                            "params": {{
+                                "threadId": tid,
+                                "item": {{"type": "agentMessage", "phase": "final_answer", "text": "Model check ok."}},
+                            }},
+                        }}), flush=True)
+                        print(json.dumps({{
+                            "method": "turn/completed",
+                            "params": {{"threadId": tid, "turn": {{"id": "turn-m", "status": "completed", "error": None}}}},
+                        }}), flush=True)
+                """
+            )
+            script_path = Path(tmp) / "mock_model_server.py"
+            script_path.write_text(mock_server_code, encoding="utf-8")
+            ws_dir = Path(tmp) / "model_repo"
+            ws_dir.mkdir()
+            codex_home = Path(tmp) / ".codex"
+            codex_home.mkdir()
+
+            seen_cmds: list[list[str]] = []
+            real_popen = subprocess.Popen
+
+            def _fake_popen(cmd: list[str], *args: object, **kwargs: object) -> subprocess.Popen[str]:
+                seen_cmds.append(list(cmd))
+                return real_popen([sys.executable, str(script_path)], *args, **kwargs)  # type: ignore[arg-type]
+
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("CODEX_COLLAB_MODEL", "CODEX_COLLAB_REASONING_EFFORT")
+            }
+            with mock.patch.dict(os.environ, clean_env, clear=True), mock.patch.object(
+                bridge, "find_codex_exe", return_value=sys.executable
+            ), mock.patch.object(
+                bridge, "is_codex_desktop_running", return_value=False
+            ), mock.patch.object(
+                bridge, "get_codex_home", return_value=str(codex_home)
+            ), mock.patch.object(
+                bridge.subprocess, "Popen", side_effect=_fake_popen
+            ):
+                yield ws_dir, seen_cmds, rpc_log
+
+    def test_run_task_defaults_to_gpt_6_3_astra_high_on_new_and_resumed_threads(self) -> None:
+        with self._mock_model_server() as (ws_dir, seen_cmds, rpc_log):
+            r1 = bridge.run_task(
+                workspace_dir=str(ws_dir),
+                user_prompt="Initial test run with default model",
+                task_key="model-check",
+                quiet=True,
+            )
+            r2 = bridge.run_task(
+                workspace_dir=str(ws_dir),
+                user_prompt="Follow-up regression with default model",
+                mode="run-tests",
+                task_key="model-check",
+                quiet=True,
+            )
+
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["model"], "gpt-6.3-astra")
+            self.assertEqual(r1["reasoningEffort"], "high")
+            self.assertTrue(r2["ok"])
+            self.assertTrue(r2["threadReused"])
+            self.assertEqual(r2["model"], "gpt-6.3-astra")
+            self.assertEqual(r2["reasoningEffort"], "high")
+
+            self.assertEqual(len(seen_cmds), 2)
+            for cmd in seen_cmds:
+                self.assertIn('model="gpt-6.3-astra"', cmd)
+                self.assertIn('model_reasoning_effort="high"', cmd)
+
+            recorded = [
+                json.loads(line)
+                for line in rpc_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            by_method = {m: [e["params"] for e in recorded if e["method"] == m] for m in ("thread/start", "thread/resume", "turn/start")}
+            self.assertEqual(by_method["thread/start"][0]["model"], "gpt-6.3-astra")
+            self.assertEqual(by_method["thread/resume"][0]["model"], "gpt-6.3-astra")
+            self.assertEqual(len(by_method["turn/start"]), 2)
+            for tp in by_method["turn/start"]:
+                self.assertEqual(tp["model"], "gpt-6.3-astra")
+                self.assertEqual(tp["effort"], "high")
+
+    def test_run_task_omitted_effort_reads_environment_on_each_call(self) -> None:
+        with self._mock_model_server() as (ws_dir, commands, rpc_log):
+            with mock.patch.dict(os.environ, {"CODEX_COLLAB_REASONING_EFFORT": "medium"}):
+                initial = bridge.run_task(str(ws_dir), "Run tests", task_key="env-effort", quiet=True)
+            resumed = bridge.run_task(str(ws_dir), "Run again", task_key="env-effort", quiet=True)
+            calls = [json.loads(line) for line in rpc_log.read_text(encoding="utf-8").splitlines()]
+
+        self.assertTrue(initial["ok"])
+        self.assertTrue(resumed["ok"])
+        self.assertTrue(resumed["threadReused"])
+        self.assertEqual([initial["reasoningEffort"], resumed["reasoningEffort"]], ["medium", "high"])
+        self.assertEqual(len(commands), 2)
+        for cmd, expected in zip(commands, ("medium", "high")):
+            overrides = [arg for arg in cmd if arg.startswith("model_reasoning_effort=")]
+            self.assertEqual(overrides, [f'model_reasoning_effort="{expected}"'])
+        efforts = [call["params"]["effort"] for call in calls if call["method"] == "turn/start"]
+        self.assertEqual(efforts, ["medium", "high"])
+
+    def test_run_task_preserves_legacy_positional_arguments_before_optional_model(self) -> None:
+        for extra_args, expected_model in (((), "gpt-6.3-astra"), (("6.2 Astra",), "gpt-6.2-astra")):
+            with (
+                self.subTest(extra_args=extra_args),
+                self._mock_model_server() as (ws_dir, commands, rpc_log),
+                mock.patch.dict(os.environ, {"CODEX_COLLAB_REASONING_EFFORT": "medium"}),
+            ):
+                # Keep all twelve legacy arguments positional, including effort in slot five.
+                result = bridge.run_task(
+                    str(ws_dir), "Run tests", "demo_repo", "run-tests", "low",
+                    "thread-legacy", "legacy-key", False, False, 30, 15, True, *extra_args,
+                )
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["model"], expected_model)
+                self.assertEqual(result["reasoningEffort"], "low")
+                self.assertEqual(result["threadResolution"], "reuse-thread")
+                self.assertEqual(result["threadId"], "thread-legacy")
+                self.assertEqual(result["taskKey"], "legacy-key")
+                self.assertIn(f'model="{expected_model}"', commands[0])
+                self.assertIn('model_reasoning_effort="low"', commands[0])
+                calls = [json.loads(line) for line in rpc_log.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual([call["method"] for call in calls], ["thread/resume", "turn/start"])
+                for call in calls:
+                    self.assertEqual(call["params"]["model"], expected_model)
+                    self.assertEqual(call["params"]["threadId"], "thread-legacy")
+                self.assertEqual(calls[1]["params"]["effort"], "low")
+
+    def _check_cli_model_options(
+        self, options: list[str], model: str | None, effort: str | None
+    ) -> None:
+        env = {"CODEX_COLLAB_MODEL": "6.2 Astra", "CODEX_COLLAB_REASONING_EFFORT": "中"}
+        with self._mock_model_server() as (ws_dir, commands, rpc_log), mock.patch.dict(os.environ, env):
+            argv = [
+                "run-task", "--workspace", str(ws_dir), "--prompt", "Run tests",
+                "--task-key", "model-options", "--quiet", *options,
+            ]
+            for reused in (False, True):
+                with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(bridge.main(argv), 0)
+                result = json.loads(output.getvalue())
+                self.assertTrue(result["ok"])
+                self.assertIs(result["threadReused"], reused)
+                self.assertEqual(result["model"], model)
+                self.assertEqual(result["reasoningEffort"], effort)
+            calls = [json.loads(line) for line in rpc_log.read_text(encoding="utf-8").splitlines()]
+
+        expected_config = []
+        if model is not None:
+            expected_config.append(f'model="{model}"')
+        if effort is not None:
+            expected_config.append(f'model_reasoning_effort="{effort}"')
+        self.assertEqual(len(commands), 2)
+        for cmd in commands:
+            overrides = []
+            for index, arg in enumerate(cmd):
+                if arg.startswith(("model=", "model_reasoning_effort=")):
+                    self.assertEqual(cmd[index - 1], "-c")
+                    overrides.append(arg)
+            self.assertCountEqual(overrides, expected_config)
+
+        self.assertEqual(
+            [call["method"] for call in calls],
+            ["thread/start", "turn/start", "thread/resume", "turn/start"],
+        )
+        for call in calls:
+            with self.subTest(method=call["method"]):
+                params = call["params"]
+                if model is None:
+                    self.assertNotIn("model", params)
+                else:
+                    self.assertEqual(params["model"], model)
+                if call["method"] == "turn/start" and effort is not None:
+                    self.assertEqual(params["effort"], effort)
+                else:
+                    self.assertNotIn("effort", params)
+
+    def test_cli_inherit_omits_both_config_overrides_and_rpc_fields(self) -> None:
+        self._check_cli_model_options(["--model", "inherit", "--reasoning-effort", "inherit"], None, None)
+
+    def test_cli_omitted_options_use_environment(self) -> None:
+        self._check_cli_model_options([], "gpt-6.2-astra", "medium")
+
+    def test_cli_explicit_aliases_override_environment(self) -> None:
+        self._check_cli_model_options(
+            ["--model", "  GPT  6.3 Astra ", "--reasoning-effort", "极高"], "gpt-6.3-astra", "xhigh"
+        )
+
+    def test_cli_model_and_effort_can_inherit_independently(self) -> None:
+        self._check_cli_model_options(["--model", "config"], None, "medium")
+        self._check_cli_model_options(["--reasoning-effort", "default"], "gpt-6.2-astra", None)
 
 
 class TestSessionContinuityAndDerivedTasks(unittest.TestCase):

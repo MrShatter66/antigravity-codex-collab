@@ -18,20 +18,20 @@
 ```text
 请帮我安装 codex-collab 插件：
 1. 若本机已安装 git，将仓库克隆到 ~/.gemini/config/plugins/codex-collab（Windows 为 %USERPROFILE%\.gemini\config\plugins\codex-collab）；
-   若无 git 或需要离线安装，直接下载 releases/codex-collab-plugin-v1.0.2.zip 解压到上述目录（或解压后执行 python install.py --verify）。
+   若无 git 或需要离线安装，直接下载 releases/codex-collab-plugin-v1.0.3.zip 解压到上述目录（或解压后执行 python install.py --verify）。
 2. 运行插件内的 codex_bridge.py doctor 检查本地 Codex CLI 与 app-server 连通性，并告知结果。
 ```
 
 Agent 可直接执行以下任一方式完成部署：
 
 - **下载预打包 ZIP 安装（无需 `git` / `pip`）**：
-  - 安装包：[releases/codex-collab-plugin-v1.0.2.zip](./releases/codex-collab-plugin-v1.0.2.zip)（GitHub 直链：`https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.2.zip`）
+  - 安装包：[releases/codex-collab-plugin-v1.0.3.zip](./releases/codex-collab-plugin-v1.0.3.zip)（GitHub 直链：`https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.3.zip`）
 
   ```powershell
   # Windows (PowerShell)
   $target = "$env:USERPROFILE\.gemini\config\plugins\codex-collab"
-  $zip = "$env:TEMP\codex-collab-plugin-v1.0.2.zip"
-  Invoke-WebRequest -Uri "https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.2.zip" -OutFile $zip
+  $zip = "$env:TEMP\codex-collab-plugin-v1.0.3.zip"
+  Invoke-WebRequest -Uri "https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.3.zip" -OutFile $zip
   New-Item -ItemType Directory -Force -Path $target | Out-Null
   Expand-Archive -Path $zip -DestinationPath $target -Force
   python "$target\skills\codex-collab\scripts\codex_bridge.py" doctor
@@ -40,8 +40,8 @@ Agent 可直接执行以下任一方式完成部署：
   ```bash
   # macOS / Linux
   TARGET="$HOME/.gemini/config/plugins/codex-collab"
-  ZIP="/tmp/codex-collab-plugin-v1.0.2.zip"
-  curl -fsSL "https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.2.zip" -o "$ZIP"
+  ZIP="/tmp/codex-collab-plugin-v1.0.3.zip"
+  curl -fsSL "https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.3.zip" -o "$ZIP"
   mkdir -p "$TARGET"
   unzip -o "$ZIP" -d "$TARGET"
   python3 "$TARGET/skills/codex-collab/scripts/codex_bridge.py" doctor
@@ -67,8 +67,8 @@ Agent 可直接执行以下任一方式完成部署：
 
 #### 方式一：下载安装包（推荐，无需 `pip` 与构建环境）
 
-1. 下载插件安装包：**[codex-collab-plugin-v1.0.2.zip](./releases/codex-collab-plugin-v1.0.2.zip)**
-   （GitHub 直链：`https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.2.zip`）
+1. 下载插件安装包：**[codex-collab-plugin-v1.0.3.zip](./releases/codex-collab-plugin-v1.0.3.zip)**
+   （GitHub 直链：`https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.3.zip`）
 2. 解压后进入目录，运行安装脚本完成部署与校验：
    ```bash
    # Windows 使用 python，macOS / Linux 使用 python3
@@ -94,11 +94,11 @@ git clone https://github.com/MrShatter66/antigravity-codex-collab.git "$HOME/.ge
 
 #### 方式三：通过 `pip` / `uv` / `pipx` 安装 Wheel 包
 
-安装包下载：**[codex_collab-1.0.2-py3-none-any.whl](./releases/codex_collab-1.0.2-py3-none-any.whl)**（GitHub 直链：`https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex_collab-1.0.2-py3-none-any.whl`）
+安装包下载：**[codex_collab-1.0.3-py3-none-any.whl](./releases/codex_collab-1.0.3-py3-none-any.whl)**（GitHub 直链：`https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex_collab-1.0.3-py3-none-any.whl`）
 
 ```bash
 # 本地安装或直接传入 Wheel 下载地址
-pip install ./releases/codex_collab-1.0.2-py3-none-any.whl
+pip install ./releases/codex_collab-1.0.3-py3-none-any.whl
 
 # 部署插件到 ~/.gemini/config/plugins/codex-collab 并校验
 codex-collab-install --verify
@@ -113,10 +113,10 @@ codex-bridge doctor
 
 | 安装包文件 | 适用场景 | 仓库内下载 | GitHub Raw 直链模板 |
 | :--- | :--- | :--- | :--- |
-| `codex-collab-plugin-v1.0.2.zip` | 完整 Antigravity 插件 + `install.py` 一键安装器（零 `git`/`pip` 依赖） | [点击下载](./releases/codex-collab-plugin-v1.0.2.zip) | `https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.2.zip` |
+| `codex-collab-plugin-v1.0.3.zip` | 完整 Antigravity 插件 + `install.py` 一键安装器（零 `git`/`pip` 依赖） | [点击下载](./releases/codex-collab-plugin-v1.0.3.zip) | `https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.3.zip` |
 | `codex-bridge.pyz` | 单文件免安装 Python Zipapp（直接 `python codex-bridge.pyz` 运行） | [点击下载](./releases/codex-bridge.pyz) | `https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-bridge.pyz` |
-| `codex_collab-1.0.2-py3-none-any.whl` | 标准 Python Wheel（`pip` / `uv` / `pipx` 安装 `codex-bridge` 命令） | [点击下载](./releases/codex_collab-1.0.2-py3-none-any.whl) | `https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex_collab-1.0.2-py3-none-any.whl` |
-| `codex_collab-1.0.2.tar.gz` | 标准 Python 源码分发包（sdist） | [点击下载](./releases/codex_collab-1.0.2.tar.gz) | `https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex_collab-1.0.2.tar.gz` |
+| `codex_collab-1.0.3-py3-none-any.whl` | 标准 Python Wheel（`pip` / `uv` / `pipx` 安装 `codex-bridge` 命令） | [点击下载](./releases/codex_collab-1.0.3-py3-none-any.whl) | `https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex_collab-1.0.3-py3-none-any.whl` |
+| `codex_collab-1.0.3.tar.gz` | 标准 Python 源码分发包（sdist） | [点击下载](./releases/codex_collab-1.0.3.tar.gz) | `https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex_collab-1.0.3.tar.gz` |
 | `SHA256SUMS.txt` | 以上全部安装包的 SHA-256 校验和 | [查看校验值](./releases/SHA256SUMS.txt) | `https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/SHA256SUMS.txt` |
 
 ---
@@ -168,11 +168,12 @@ codex-bridge list-sessions --workspace /path/to/your_project
 # 确保同名同目录项目存在（不存在则创建）
 codex-bridge ensure-project --workspace /path/to/your_project
 
-# 在同名项目下执行补单测并完整跑测（同 --task-key 的后续衍生回归自动复用同一 Codex 对话）
+# 在同名项目下执行补单测并完整跑测（默认使用 gpt-6.3-astra / 6.3 Astra + high / 高推理强度）
 codex-bridge run-task \
   --workspace /path/to/your_project \
   --task-key my-feature-test \
   --mode test-and-supplement \
+  --model gpt-6.3-astra \
   --reasoning-effort high \
   --prompt-file /path/to/prompt.txt
 ```
@@ -181,7 +182,8 @@ codex-bridge run-task \
 - `--task-key <KEY>`：逻辑跑测任务标识（也可通过 `CODEX_COLLAB_TASK_KEY` 设置）。同一工作区下共享相同 `--task-key` 的所有衍生调用（补测、修 Bug 回归、超时续跑）自动复用同一个 Codex 对话；若在 Antigravity 会话内省略该参数，也会自动按 `ANTIGRAVITY_ROOT_CONVERSATION_ID` 续接当前会话在该工作区的活跃对话。
 - `--mode`：`test-and-supplement`（默认，补单测并跑全套测试）、`run-tests`（仅跑测）、`supplement-tests`（侧重补充单测并验证）。
 - `--project-name <NAME>`：自定义 Codex 项目名（默认取工作区目录名）。
-- `--reasoning-effort <LEVEL>`：Codex 推理强度（默认 `high`）。
+- `--model <MODEL>`：Codex 跑测模型（默认 **`gpt-6.3-astra`**，即 **`6.3 Astra`**；兼容 `"6.3 Astra"` 别名及环境变量 `CODEX_COLLAB_MODEL`；传 `inherit` 沿用本地 `config.toml`）。
+- `--reasoning-effort <LEVEL>`：Codex 推理强度（默认 **`high`**，即 **`高`**；支持 `low`/`medium`/`high`/`xhigh`/`max`/`ultra`/`persistent` 及中文 `低`/`中`/`高`/`超高`，也可通过环境变量 `CODEX_COLLAB_REASONING_EFFORT` 覆盖；传 `inherit` 沿用本地 `config.toml`）。
 - `--reuse-thread <THREAD_ID>`：显式指定复用某个 Codex 对话 ID（与 `--reuse-latest`、`--new-thread` 互斥）。
 - `--reuse-latest`：复用该工作区最近一次 `codex-collab` 对话。
 - `--new-thread`：强制开启新的 Codex 对话并更新当前任务/会话绑定。
