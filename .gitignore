@@ -1,0 +1,29 @@
+# Python caches & temporary build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Temporary prompt & editor files
+*.tmp.txt
+.codex_prompt.tmp.txt
+.DS_Store
+Thumbs.db
+
+# Generated package assets inside src (synced by scripts/build_packages.py)
+src/codex_collab/plugin_assets/
+
+# Explicitly keep pre-built distributable installers tracked in Git
+!releases/
+!releases/**
