@@ -2,6 +2,15 @@
 
 All notable changes to `codex-collab` will be documented in this file.
 
+## [1.0.3] - 2026-12-17
+
+### Changed
+- **Default Codex test-runner model & reasoning effort (`GPT-6.3-Astra` + `High`)**:
+  - `codex_bridge.py` (`run-task`) now explicitly defaults to **`gpt-6.3-astra`** (`GPT-6.3-Astra`) and **`high`** (`高`) reasoning effort across `app-server` startup overrides (`-c model=... -c model_reasoning_effort=...`), `thread/start`, `thread/resume`, and `turn/start`, ensuring consistent behavior regardless of local `~/.codex/config.toml` settings.
+  - Added `--model` CLI flag (env `CODEX_COLLAB_MODEL`) and friendly Chinese/English alias normalization (`"6.3 Astra"` -> `"gpt-6.3-astra"`, `"高"` -> `"high"`, `"超高"` -> `"xhigh"`, `"inherit"` -> defer to `config.toml`).
+  - Enriched `run-task` output JSON with `model` and `reasoningEffort`, and `doctor` output with `defaultModel`, `defaultReasoningEffort`, and `defaultModelAvailable`.
+  - Updated `rules/AGENTS.md`, `skills/codex-collab/SKILL.md`, and `README.md` templates to reflect `gpt-6.3-astra` + `high` defaults.
+
 ## [1.0.2] - 2026-12-16
 
 ### Added

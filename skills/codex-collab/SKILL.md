@@ -70,6 +70,7 @@ python $bridge run-task `
   --workspace "D:\path\to\your_project" `
   --task-key "order-discount-test" `
   --mode test-and-supplement `
+  --model gpt-6.3-astra `
   --reasoning-effort high `
   --prompt-file $promptPath
 
@@ -91,6 +92,7 @@ python3 "$BRIDGE" run-task \
   --workspace "/path/to/your_project" \
   --task-key "order-discount-test" \
   --mode test-and-supplement \
+  --model gpt-6.3-astra \
   --reasoning-effort high \
   --prompt-file "$PROMPT_FILE"
 
@@ -104,6 +106,8 @@ rm -f "$PROMPT_FILE"
   - `run-tests`：仅运行完整测试套件，不新增/改动单测
   - `supplement-tests`：侧重补充边界/异常单测并验证通过
 - `--project-name <NAME>`：仅当 Codex 项目名需不同于工作区目录名时传入；默认使用工作区目录名。
+- `--model <MODEL>`：Codex 跑测模型（默认 **`gpt-6.3-astra`**，即 **`6.3 Astra`**；兼容 `"6.3 Astra"` 别名及环境变量 `CODEX_COLLAB_MODEL`；传 `inherit` 则沿用本地 `~/.codex/config.toml` 配置）。
+- `--reasoning-effort <EFFORT>`：Codex 推理强度（默认 **`high`**，即 **`高`**；支持 `low`/`medium`/`high`/`xhigh`/`max`/`ultra`/`persistent` 及中文 `低`/`中`/`高`/`超高`，也可通过环境变量 `CODEX_COLLAB_REASONING_EFFORT` 配置；传 `inherit` 则沿用本地 `config.toml`）。
 - `--reuse-thread <THREAD_ID>`：显式指定要复用的 Codex 对话 ID（与 `--reuse-latest`、`--new-thread` 互斥）。
 - `--reuse-latest`：复用该工作区最近一次 `codex-collab` 对话（本地会话库为空时自动回查 `app-server` `thread/list`）。
 - `--new-thread`：强制为新任务开启全新的 Codex 对话（用于在同一 Antigravity 会话中切换到全新独立跑测任务时）。

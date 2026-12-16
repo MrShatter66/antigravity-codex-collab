@@ -2,6 +2,8 @@
 
 from .bridge import (
     BRIDGE_VERSION,
+    DEFAULT_CODEX_MODEL,
+    DEFAULT_REASONING_EFFORT,
     SUPPORTED_CODEX_CLI_MIN,
     TESTED_CODEX_CLI_RANGE,
     ensure_project,
@@ -14,6 +16,8 @@ from .bridge import (
 __version__ = BRIDGE_VERSION
 __all__ = [
     "BRIDGE_VERSION",
+    "DEFAULT_CODEX_MODEL",
+    "DEFAULT_REASONING_EFFORT",
     "SUPPORTED_CODEX_CLI_MIN",
     "TESTED_CODEX_CLI_RANGE",
     "__version__",
