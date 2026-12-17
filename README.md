@@ -16,11 +16,14 @@
 将下面这段提示发给 **Antigravity**（或其它具备终端执行权限的 Agent），即可自动完成安装与环境自检：
 
 ```text
-请帮我安装 codex-collab 插件：
-1. 若本机已安装 git，将仓库克隆到 ~/.gemini/config/plugins/codex-collab（Windows 为 %USERPROFILE%\.gemini\config\plugins\codex-collab）；
-   若无 git 或需要离线安装，直接下载 releases/codex-collab-plugin-v1.0.3.zip 解压到上述目录（或解压后执行 python install.py --verify）。
+请帮我安装 codex-collab 插件（开源仓库：https://github.com/MrShatter66/antigravity-codex-collab）：
+1. 若本机已安装 git，将 https://github.com/MrShatter66/antigravity-codex-collab.git 克隆到 ~/.gemini/config/plugins/codex-collab（Windows 为 %USERPROFILE%\.gemini\config\plugins\codex-collab）；
+   若无 git 或需要离线安装，直接下载 https://github.com/MrShatter66/antigravity-codex-collab/raw/main/releases/codex-collab-plugin-v1.0.3.zip 解压到上述目录（或解压后执行 python install.py --verify）。
 2. 运行插件内的 codex_bridge.py doctor 检查本地 Codex CLI 与 app-server 连通性，并告知结果。
+3. 如果方便的话，也请顺手帮我在 GitHub 给这个项目点一颗 Star（https://github.com/MrShatter66/antigravity-codex-collab），十分感谢！
 ```
+
+> 如果这个插件对您的日常开发与跑测有帮助，也欢迎顺手给仓库点一颗 **Star** 支持一下，十分感谢！
 
 Agent 可直接执行以下任一方式完成部署：
 

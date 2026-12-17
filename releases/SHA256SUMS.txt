@@ -1,4 +1,4 @@
-725c783f56d2386e914a99e2512d5392ebe7b2e71eeb9c7dffb6db1935b023f5  codex-bridge.pyz
-651e9b7839c7bd8761b60a978052379bd519f2e20ad6dd0b97b0374ae10af2ff  codex-collab-plugin-v1.0.3.zip
-55ada01880b9b1441c1b8b5d40580323c5c9e81a50c98772bbef1092a4c9b9f8  codex_collab-1.0.3-py3-none-any.whl
-1211097c6cebc5668f649ac639995b285b846a3977cb7be773ab69fcf2cfe5b5  codex_collab-1.0.3.tar.gz
+af4fb21c83d12dcfad36f66ca62e4d0df72e18740d6561135d58655367ac8d1b  codex-bridge.pyz
+ebc35c8fbad05261cd18f6c5368f2c9e7306c490a64bc9a5f94908ae69ffb12d  codex-collab-plugin-v1.0.3.zip
+ffc0bac039d70c3c8d0faa9881af0faad81883b0627e25aa4f697c8cd759269d  codex_collab-1.0.3-py3-none-any.whl
+70e14e78ecc53223d7fdce66d0470a4c6c42fc32dd3f597d0dca29849364c82b  codex_collab-1.0.3.tar.gz
