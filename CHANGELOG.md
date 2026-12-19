@@ -2,6 +2,13 @@
 
 All notable changes to `codex-collab` will be documented in this file.
 
+## [1.0.4] - 2026-12-19
+
+### Fixed
+- **Prevent `codex.exe` subprocess leak on initialization failure**: Wrapped `AppServerClient.__init__()` startup and `_initialize()` in exception cleanup (`self.close()`), made `close()` idempotent with fast termination/kill+reap on failed startup, and isolated per-attempt reader threads and buffers so hung subprocesses never linger or hold SQLite locks.
+- **Rich diagnostic context on RPC timeouts**: `TimeoutError` in `AppServerClient._read_message()` and `request()` (as well as unexpected EOF `RuntimeError`) now includes waited duration, `codex_exe` path, child `pid`, process status (`running` / `exited(rc)`), and thread-safe `stderr` tail output.
+- **Configurable startup timeout & clean-and-retry resilience**: Increased default `app-server` startup/initialize timeout from hardcoded `30s` (`20s` in `doctor`) to `60s` (`DEFAULT_STARTUP_TIMEOUT = 60.0`) with automatic cleanup-and-retry (`DEFAULT_STARTUP_RETRIES = 1`) to ride out transient SQLite WAL replay or `.sqlite-maintenance.lock` contention when VSCode and Codex Desktop run concurrently. Added `--startup-timeout` / `--startup-retries` CLI flags and `CODEX_COLLAB_STARTUP_TIMEOUT` / `CODEX_COLLAB_STARTUP_RETRIES` env vars.
+
 ## [1.0.3] - 2026-12-17
 
 ### Changed

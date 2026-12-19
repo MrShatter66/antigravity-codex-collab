@@ -26,7 +26,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_PKG_DIR = REPO_ROOT / "src" / "codex_collab"
 RELEASES_DIR = REPO_ROOT / "releases"
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 DIST_NAME = "codex_collab"
 PROJECT_NAME = "codex-collab"
 
