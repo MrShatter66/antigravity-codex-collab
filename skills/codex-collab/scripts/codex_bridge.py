@@ -25,11 +25,14 @@ except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
 
-BRIDGE_VERSION = "1.0.3"
+BRIDGE_VERSION = "1.0.4"
 SUPPORTED_CODEX_CLI_MIN = "0.177.0"
 TESTED_CODEX_CLI_RANGE = ">=0.177.0, <0.180.0"
 DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
 DEFAULT_REASONING_EFFORT = "high"
+DEFAULT_STARTUP_TIMEOUT = 60.0
+DEFAULT_STARTUP_RETRIES = 1
+DEFAULT_STARTUP_RETRY_BACKOFF = 2.0
 SESSION_DB_FILENAME = ".antigravity-codex-collab-sessions.sqlite"
 
 _MODEL_ALIASES: dict[str, str] = {
@@ -81,6 +84,39 @@ def normalize_reasoning_effort(effort: str | None = None) -> str:
     if lowered in ("inherit", "config", "default"):
         return ""
     return _EFFORT_ALIASES.get(collapsed, _EFFORT_ALIASES.get(lowered, lowered))
+
+
+def resolve_startup_timeout(startup_timeout: float | None = None) -> float:
+    """Resolve app-server startup/control RPC timeout in seconds (default 60s)."""
+    if startup_timeout is not None:
+        val = float(startup_timeout)
+        if val <= 0:
+            raise ValueError("startup_timeout must be > 0")
+        return val
+    env_val = os.environ.get("CODEX_COLLAB_STARTUP_TIMEOUT", "").strip()
+    if env_val:
+        try:
+            parsed = float(env_val)
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return DEFAULT_STARTUP_TIMEOUT
+
+
+def resolve_startup_retries(startup_retries: int | None = None) -> int:
+    """Resolve app-server startup retry count after cleanup (default 1)."""
+    if startup_retries is not None:
+        return max(0, int(startup_retries))
+    env_val = os.environ.get("CODEX_COLLAB_STARTUP_RETRIES", "").strip()
+    if env_val:
+        try:
+            parsed = int(env_val)
+            if parsed >= 0:
+                return parsed
+        except ValueError:
+            pass
+    return DEFAULT_STARTUP_RETRIES
 
 CLIENT_INFO = {
     "name": "antigravity-codex-bridge",
@@ -545,17 +581,55 @@ class AppServerClient:
     def __init__(
         self,
         codex_exe: str,
-        timeout: float = 30.0,
+        timeout: float | None = None,
         codex_args: list[str] | None = None,
+        startup_retries: int | None = None,
+        retry_backoff: float = DEFAULT_STARTUP_RETRY_BACKOFF,
+        quiet: bool = False,
     ) -> None:
         self.codex_exe = codex_exe
-        self.default_timeout = timeout
+        self.default_timeout = resolve_startup_timeout(timeout)
         self._next_id = 1
+        self._proc: subprocess.Popen[str] | None = None
+        self._initialized = False
         self._lines: queue.Queue[str | None] = queue.Queue()
         self._pending_messages: collections.deque[dict[str, Any]] = collections.deque()
+        self._stderr_lock = threading.Lock()
         self._stderr_lines: list[str] = []
+
         cmd = [codex_exe, *(codex_args or []), "app-server", "--stdio"]
-        self._proc = subprocess.Popen(
+        env = build_codex_env(codex_exe)
+        total_attempts = 1 + resolve_startup_retries(startup_retries)
+        for attempt in range(1, total_attempts + 1):
+            try:
+                self._spawn_once(cmd, env)
+                return
+            except (TimeoutError, RuntimeError) as exc:
+                self.close()
+                if attempt >= total_attempts:
+                    raise
+                _log_progress(
+                    f"app-server startup attempt {attempt}/{total_attempts} failed ({exc}); "
+                    f"retrying in {retry_backoff:.1f}s...",
+                    quiet=quiet,
+                )
+                if retry_backoff > 0:
+                    time.sleep(retry_backoff)
+            except BaseException:
+                self.close()
+                raise
+
+    def _spawn_once(self, cmd: list[str], env: dict[str, str]) -> None:
+        lines_q: queue.Queue[str | None] = queue.Queue()
+        stderr_buf: list[str] = []
+        self._next_id = 1
+        self._initialized = False
+        self._lines = lines_q
+        self._pending_messages = collections.deque()
+        with self._stderr_lock:
+            self._stderr_lines = stderr_buf
+
+        proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -564,39 +638,73 @@ class AppServerClient:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
-            env=build_codex_env(codex_exe),
+            env=env,
         )
+        self._proc = proc
         self._stdout_thread = threading.Thread(
             target=self._pump_stream,
-            args=(self._proc.stdout, self._lines),
+            args=(proc.stdout, lines_q),
             daemon=True,
         )
         self._stderr_thread = threading.Thread(
             target=self._pump_stderr,
+            args=(proc.stderr, stderr_buf, self._stderr_lock),
             daemon=True,
         )
         self._stdout_thread.start()
         self._stderr_thread.start()
         self._initialize()
+        self._initialized = True
 
     @staticmethod
     def _pump_stream(stream: Any, out_queue: queue.Queue[str | None]) -> None:
         try:
             for line in iter(stream.readline, ""):
                 out_queue.put(line)
+        except OSError:
+            pass
         finally:
             out_queue.put(None)
 
-    def _pump_stderr(self) -> None:
-        if self._proc.stderr is None:
+    @staticmethod
+    def _pump_stderr(
+        stream: Any, out_lines: list[str], lock: threading.Lock
+    ) -> None:
+        if stream is None:
             return
-        for line in iter(self._proc.stderr.readline, ""):
-            self._stderr_lines.append(line.rstrip("\r\n"))
-            if len(self._stderr_lines) > 100:
-                self._stderr_lines.pop(0)
+        try:
+            for line in iter(stream.readline, ""):
+                with lock:
+                    out_lines.append(line.rstrip("\r\n"))
+                    if len(out_lines) > 100:
+                        out_lines.pop(0)
+        except OSError:
+            pass
+
+    def _stderr_tail(self, max_lines: int = 10) -> str:
+        with self._stderr_lock:
+            return "\n".join(self._stderr_lines[-max_lines:])
+
+    def _format_diag(self, waited_seconds: float | None = None) -> str:
+        proc = self._proc
+        pid = proc.pid if proc is not None else None
+        if proc is None:
+            proc_state = "not-started"
+        else:
+            rc = proc.poll()
+            proc_state = "running" if rc is None else f"exited({rc})"
+        tail = self._stderr_tail(10)
+        parts: list[str] = []
+        if waited_seconds is not None:
+            parts.append(f"waited={waited_seconds:.1f}s")
+        parts.append(f"codex_exe={self.codex_exe}")
+        parts.append(f"pid={pid}")
+        parts.append(f"process={proc_state}")
+        parts.append(f"stderr_tail={tail if tail else '<empty>'}")
+        return ", ".join(parts)
 
     def _send(self, payload: dict[str, Any]) -> None:
-        if self._proc.stdin is None:
+        if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("app-server stdin is closed")
         self._proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
         self._proc.stdin.flush()
@@ -615,9 +723,9 @@ class AppServerClient:
                 return None
 
             if raw_line is None:
-                stderr_tail = "\n".join(self._stderr_lines[-10:])
                 raise RuntimeError(
-                    f"codex app-server exited unexpectedly during '{method_context}': {stderr_tail}"
+                    f"codex app-server exited unexpectedly during '{method_context}' "
+                    f"({self._format_diag()})"
                 )
 
             line = raw_line.strip()
@@ -634,7 +742,8 @@ class AppServerClient:
         msg = self._try_read_message(timeout, method_context)
         if msg is None:
             raise TimeoutError(
-                f"Timed out waiting for app-server message during '{method_context}'"
+                f"Timed out waiting for app-server message during '{method_context}' "
+                f"({self._format_diag(timeout)})"
             )
         return msg
 
@@ -671,14 +780,23 @@ class AppServerClient:
             payload["params"] = params
         self._send(payload)
 
-        deadline = time.monotonic() + (timeout or self.default_timeout)
+        effective_timeout = (
+            timeout if (timeout is not None and timeout > 0) else self.default_timeout
+        )
+        deadline = time.monotonic() + effective_timeout
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(
-                    f"Timed out waiting for app-server response to '{method}'"
+                    f"Timed out after {effective_timeout:.1f}s waiting for "
+                    f"app-server response to '{method}' ({self._format_diag(effective_timeout)})"
                 )
-            msg = self._read_message(remaining, method)
+            msg = self._try_read_message(remaining, method)
+            if msg is None:
+                raise TimeoutError(
+                    f"Timed out after {effective_timeout:.1f}s waiting for "
+                    f"app-server response to '{method}' ({self._format_diag(effective_timeout)})"
+                )
             if msg.get("id") != req_id:
                 if "id" in msg and "method" in msg:
                     self._reply_server_request(msg)
@@ -998,20 +1116,36 @@ class AppServerClient:
         }
 
     def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
         try:
-            if self._proc.stdin and not self._proc.stdin.closed:
-                self._proc.stdin.close()
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
         except OSError:
             pass
+        grace_wait = 5.0 if self._initialized else 0.5
+        term_wait = 2.0 if self._initialized else 1.0
         try:
-            self._proc.wait(timeout=5)
+            proc.wait(timeout=grace_wait)
         except subprocess.TimeoutExpired:
-            self._proc.terminate()
             try:
-                self._proc.wait(timeout=2)
+                proc.terminate()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=term_wait)
             except subprocess.TimeoutExpired:
-                self._proc.kill()
-        for stream in (self._proc.stdout, self._proc.stderr):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+        for stream in (proc.stdout, proc.stderr):
             try:
                 if stream and not stream.closed:
                     stream.close()
@@ -1257,6 +1391,8 @@ def ensure_project(
     workspace_dir: str,
     project_name: str | None = None,
     client: AppServerClient | None = None,
+    startup_timeout: float | None = None,
+    startup_retries: int | None = None,
 ) -> dict[str, Any]:
     """Find or create a Codex project matching workspace_dir and project_name."""
     norm_ws = normalize_workspace_path(workspace_dir, create_if_missing=True)
@@ -1361,7 +1497,9 @@ def ensure_project(
         return _run_with_client(client)
 
     codex_exe = find_codex_exe()
-    with AppServerClient(codex_exe) as srv:
+    with AppServerClient(
+        codex_exe, timeout=startup_timeout, startup_retries=startup_retries
+    ) as srv:
         return _run_with_client(srv)
 
 
@@ -1633,6 +1771,8 @@ def run_task(
     idle_timeout: float = 1800,
     quiet: bool = False,
     model: str | None = None,
+    startup_timeout: float | None = None,
+    startup_retries: int | None = None,
 ) -> dict[str, Any]:
     """Ensure the Codex project exists and run a visible interactive turn."""
     codex_exe = find_codex_exe()
@@ -1663,7 +1803,13 @@ def run_task(
     resolution = "new"
     thread_title: str | None = None
 
-    with AppServerClient(codex_exe, codex_args=codex_args) as srv:
+    with AppServerClient(
+        codex_exe,
+        timeout=startup_timeout,
+        codex_args=codex_args,
+        startup_retries=startup_retries,
+        quiet=quiet,
+    ) as srv:
         project_info = ensure_project(norm_ws, project_name, client=srv)
         if project_info.get("warnings"):
             warnings.extend(project_info["warnings"])
@@ -1855,9 +2001,14 @@ def run_task(
     return result
 
 
-def run_doctor() -> dict[str, Any]:
+def run_doctor(
+    startup_timeout: float | None = None,
+    startup_retries: int | None = None,
+) -> dict[str, Any]:
     """Run read-only environment, Codex CLI version, app-server, and DB schema diagnostics."""
     codex_home = get_codex_home()
+    resolved_startup_timeout = resolve_startup_timeout(startup_timeout)
+    resolved_startup_retries = resolve_startup_retries(startup_retries)
     db_path = os.path.join(codex_home, ".codex-global-state.sqlite")
     db_exists = os.path.isfile(db_path)
     db_schema_valid = False
@@ -1881,6 +2032,8 @@ def run_doctor() -> dict[str, Any]:
         "defaultModel": DEFAULT_CODEX_MODEL,
         "defaultReasoningEffort": DEFAULT_REASONING_EFFORT,
         "defaultModelAvailable": None,
+        "startupTimeout": resolved_startup_timeout,
+        "startupRetries": resolved_startup_retries,
         "platform": platform.platform(),
         "pythonVersion": platform.python_version(),
         "codexHome": codex_home,
@@ -1908,7 +2061,12 @@ def run_doctor() -> dict[str, Any]:
     report["versionWarning"] = ver["warning"]
 
     try:
-        with AppServerClient(codex_exe, timeout=20.0) as srv:
+        with AppServerClient(
+            codex_exe,
+            timeout=resolved_startup_timeout,
+            startup_retries=resolved_startup_retries,
+            quiet=True,
+        ) as srv:
             projects = srv.list_projects()
             try:
                 models_res = srv.request("model/list", {}) or {}
@@ -1948,8 +2106,34 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("doctor", help="Diagnose local Codex CLI, app-server, and DB schema health.")
-    sub.add_parser("list-projects", help="List projects registered in local Codex.")
+    def _add_startup_args(subparser: argparse.ArgumentParser) -> None:
+        subparser.add_argument(
+            "--startup-timeout",
+            type=float,
+            default=None,
+            help=(
+                f"Timeout in seconds for codex app-server initialize and control RPCs "
+                f"(default: {DEFAULT_STARTUP_TIMEOUT:g}, or env CODEX_COLLAB_STARTUP_TIMEOUT)."
+            ),
+        )
+        subparser.add_argument(
+            "--startup-retries",
+            type=int,
+            default=None,
+            help=(
+                f"Number of retries after cleaning up a hung/failed app-server startup "
+                f"(default: {DEFAULT_STARTUP_RETRIES}, or env CODEX_COLLAB_STARTUP_RETRIES)."
+            ),
+        )
+
+    doctor_p = sub.add_parser(
+        "doctor", help="Diagnose local Codex CLI, app-server, and DB schema health."
+    )
+    _add_startup_args(doctor_p)
+    list_proj_p = sub.add_parser(
+        "list-projects", help="List projects registered in local Codex."
+    )
+    _add_startup_args(list_proj_p)
     sessions_p = sub.add_parser(
         "list-sessions",
         help="List persisted test-task/conversation-to-Codex-thread bindings.",
@@ -1966,6 +2150,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ensure_p.add_argument(
         "--project-name", help="Optional project name (defaults to workspace basename)."
     )
+    _add_startup_args(ensure_p)
 
     run_p = sub.add_parser(
         "run-task",
@@ -2037,6 +2222,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Suppress live progress logs on stderr.",
     )
+    _add_startup_args(run_p)
     return parser
 
 
@@ -2050,13 +2236,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "doctor":
-        report = run_doctor()
+        report = run_doctor(
+            startup_timeout=args.startup_timeout,
+            startup_retries=args.startup_retries,
+        )
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report["ok"] else 1
 
     if args.command == "list-projects":
         codex_exe = find_codex_exe()
-        with AppServerClient(codex_exe) as srv:
+        with AppServerClient(
+            codex_exe,
+            timeout=args.startup_timeout,
+            startup_retries=args.startup_retries,
+        ) as srv:
             projects = srv.list_projects()
         print(json.dumps({"ok": True, "projects": projects}, ensure_ascii=False, indent=2))
         return 0
@@ -2067,7 +2260,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "ensure-project":
-        project_info = ensure_project(args.workspace, args.project_name)
+        project_info = ensure_project(
+            args.workspace,
+            args.project_name,
+            startup_timeout=args.startup_timeout,
+            startup_retries=args.startup_retries,
+        )
         print(json.dumps({"ok": True, "project": project_info}, ensure_ascii=False, indent=2))
         return 0
 
@@ -2091,6 +2289,8 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
             idle_timeout=args.idle_timeout,
             quiet=args.quiet,
+            startup_timeout=args.startup_timeout,
+            startup_retries=args.startup_retries,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return int(result.get("exitCode", 0 if result["ok"] else 1))

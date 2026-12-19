@@ -113,6 +113,8 @@ rm -f "$PROMPT_FILE"
 - `--new-thread`：强制为新任务开启全新的 Codex 对话（用于在同一 Antigravity 会话中切换到全新独立跑测任务时）。
 - `--idle-timeout <SECONDS>`：无任何 Codex `app-server` 事件/流输出时的空闲看门狗超时秒数（默认 `1800` 秒；每收到任意流式事件自动重置计时；传 `0` 禁用）。
 - `--timeout <SECONDS>`：可选的硬性总时长上限秒数（默认 `0`，即不设固定总时长截断，完整等待直至 Codex 完成）。
+- `--startup-timeout <SECONDS>`：`codex app-server` 启动握手（`initialize`）与控制 RPC 超时秒数（默认 `60` 秒，支持环境变量 `CODEX_COLLAB_STARTUP_TIMEOUT`）。
+- `--startup-retries <COUNT>`：启动初始化超时/异常退出时的自动清理并重试次数（默认 `1` 次，支持环境变量 `CODEX_COLLAB_STARTUP_RETRIES`；每次重试前会彻底关闭卡死子进程防泄漏）。
 - `--quiet`：关闭 `stderr` 实时进度心跳输出（`stdout` 始终仅输出纯 JSON）。
 - 辅助查询子命令：`list-sessions [--workspace <DIR>]`，查看已绑定的跑测任务/会话与 Codex `threadId` 映射。
 

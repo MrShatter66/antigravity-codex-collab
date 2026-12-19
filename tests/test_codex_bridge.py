@@ -1416,5 +1416,239 @@ class TestRepositoryIntegrityAndInstaller(unittest.TestCase):
             )
 
 
+class TestAppServerStartupResilience(unittest.TestCase):
+    """Verify subprocess cleanup on init timeout, rich timeout diagnostics, and startup retry."""
+
+    def test_init_timeout_cleans_up_hung_subprocess_and_includes_diagnostics(self) -> None:
+        mock_server_code = textwrap.dedent(
+            """
+            import sys, time
+
+            sys.stderr.write("waiting for .sqlite-maintenance.lock\\n")
+            sys.stderr.write("replaying WAL checkpoint...\\n")
+            sys.stderr.flush()
+            time.sleep(30.0)
+            """
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = Path(tmp) / "hung_init_server.py"
+            script_path.write_text(mock_server_code, encoding="utf-8")
+
+            spawned: list[subprocess.Popen[str]] = []
+            real_popen = subprocess.Popen
+
+            def _fake_popen(cmd: list[str], *args: object, **kwargs: object) -> subprocess.Popen[str]:
+                proc = real_popen([sys.executable, str(script_path)], *args, **kwargs)  # type: ignore[arg-type]
+                spawned.append(proc)
+                return proc
+
+            with mock.patch.object(bridge.subprocess, "Popen", side_effect=_fake_popen):
+                with self.assertRaises(TimeoutError) as ctx:
+                    bridge.AppServerClient(
+                        sys.executable,
+                        timeout=0.25,
+                        startup_retries=0,
+                        retry_backoff=0.0,
+                        quiet=True,
+                    )
+
+            err_msg = str(ctx.exception)
+            self.assertEqual(len(spawned), 1)
+            proc = spawned[0]
+            self.assertIsNotNone(proc.poll(), "Hung subprocess leaked after initialize TimeoutError")
+            self.assertTrue(proc.stdin is None or proc.stdin.closed)
+            self.assertTrue(proc.stdout is None or proc.stdout.closed)
+            self.assertTrue(proc.stderr is None or proc.stderr.closed)
+            self.assertIn("initialize", err_msg)
+            self.assertIn(f"codex_exe={sys.executable}", err_msg)
+            self.assertIn(f"pid={proc.pid}", err_msg)
+            self.assertIn("process=running", err_msg)
+            self.assertIn("waiting for .sqlite-maintenance.lock", err_msg)
+            self.assertIn("replaying WAL checkpoint...", err_msg)
+
+    def test_init_retries_after_cleaning_hung_first_attempt_and_succeeds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            attempt_file = Path(tmp) / "attempt.txt"
+            mock_server_code = textwrap.dedent(
+                f"""
+                import json, os, sys, time
+
+                ATTEMPT_FILE = {str(attempt_file)!r}
+                n = int(open(ATTEMPT_FILE, "r", encoding="utf-8").read().strip()) + 1 if os.path.isfile(ATTEMPT_FILE) else 1
+                with open(ATTEMPT_FILE, "w", encoding="utf-8") as fh:
+                    fh.write(str(n))
+
+                if n == 1:
+                    sys.stderr.write("sqlite WAL busy on attempt 1\\n")
+                    sys.stderr.flush()
+                    time.sleep(30.0)
+                    sys.exit(0)
+
+                for raw in sys.stdin:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    msg = json.loads(line)
+                    req_id = msg.get("id")
+                    method = msg.get("method")
+                    if req_id is None:
+                        continue
+                    if method == "initialize":
+                        print(json.dumps({{"id": req_id, "result": {{"serverInfo": {{"name": "mock"}}}}}}), flush=True)
+                    elif method == "project/list":
+                        print(json.dumps({{"id": req_id, "result": {{"data": [{{"id": "p-retry"}}], "nextCursor": None}}}}), flush=True)
+                """
+            )
+            script_path = Path(tmp) / "retry_init_server.py"
+            script_path.write_text(mock_server_code, encoding="utf-8")
+
+            spawned: list[subprocess.Popen[str]] = []
+            real_popen = subprocess.Popen
+
+            def _fake_popen(cmd: list[str], *args: object, **kwargs: object) -> subprocess.Popen[str]:
+                proc = real_popen([sys.executable, str(script_path)], *args, **kwargs)  # type: ignore[arg-type]
+                spawned.append(proc)
+                return proc
+
+            err_buf = io.StringIO()
+            with mock.patch.object(bridge.subprocess, "Popen", side_effect=_fake_popen), contextlib.redirect_stderr(err_buf):
+                with bridge.AppServerClient(
+                    sys.executable,
+                    timeout=0.3,
+                    startup_retries=1,
+                    retry_backoff=0.02,
+                    quiet=False,
+                ) as srv:
+                    self.assertEqual(len(spawned), 2)
+                    self.assertIsNotNone(spawned[0].poll(), "First hung attempt was not cleaned up before retry")
+                    projects = srv.list_projects()
+
+            self.assertEqual(projects, [{"id": "p-retry"}])
+            self.assertIsNotNone(spawned[1].poll())
+            self.assertIn("retrying", err_buf.getvalue())
+            self.assertIn("sqlite WAL busy on attempt 1", err_buf.getvalue())
+
+    def test_resolve_startup_timeout_and_retries_from_args_env_and_defaults(self) -> None:
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("CODEX_COLLAB_STARTUP_TIMEOUT", "CODEX_COLLAB_STARTUP_RETRIES")
+        }
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(bridge.resolve_startup_timeout(None), 60.0)
+            self.assertEqual(bridge.resolve_startup_retries(None), 1)
+
+            with self.assertRaises(ValueError):
+                bridge.resolve_startup_timeout(0)
+            with self.assertRaises(ValueError):
+                bridge.resolve_startup_timeout(-5)
+
+        with mock.patch.dict(
+            os.environ,
+            {"CODEX_COLLAB_STARTUP_TIMEOUT": "90.5", "CODEX_COLLAB_STARTUP_RETRIES": "3"},
+            clear=False,
+        ):
+            self.assertEqual(bridge.resolve_startup_timeout(None), 90.5)
+            self.assertEqual(bridge.resolve_startup_retries(None), 3)
+            self.assertEqual(bridge.resolve_startup_timeout(15), 15.0)
+            self.assertEqual(bridge.resolve_startup_retries(0), 0)
+
+        with mock.patch.dict(
+            os.environ,
+            {"CODEX_COLLAB_STARTUP_TIMEOUT": "bad", "CODEX_COLLAB_STARTUP_RETRIES": "-2"},
+            clear=False,
+        ):
+            self.assertEqual(bridge.resolve_startup_timeout(None), 60.0)
+            self.assertEqual(bridge.resolve_startup_retries(None), 1)
+
+    def test_request_timeout_after_init_includes_diagnostics(self) -> None:
+        mock_server_code = textwrap.dedent(
+            """
+            import json, sys, time
+
+            for raw in sys.stdin:
+                line = raw.strip()
+                if not line:
+                    continue
+                msg = json.loads(line)
+                req_id = msg.get("id")
+                method = msg.get("method")
+                if req_id is None:
+                    continue
+                if method == "initialize":
+                    print(json.dumps({"id": req_id, "result": {"serverInfo": {"name": "mock"}}}), flush=True)
+                elif method == "project/list":
+                    sys.stderr.write("locked while listing projects\\n")
+                    sys.stderr.flush()
+                    print(json.dumps({"method": "heartbeat/ping", "params": {}}), flush=True)
+                    time.sleep(30.0)
+            """
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = Path(tmp) / "hung_rpc_server.py"
+            script_path.write_text(mock_server_code, encoding="utf-8")
+            real_popen = subprocess.Popen
+
+            def _fake_popen(cmd: list[str], *args: object, **kwargs: object) -> subprocess.Popen[str]:
+                return real_popen([sys.executable, str(script_path)], *args, **kwargs)  # type: ignore[arg-type]
+
+            with mock.patch.object(bridge.subprocess, "Popen", side_effect=_fake_popen):
+                with bridge.AppServerClient(
+                    sys.executable, timeout=5.0, startup_retries=0, quiet=True
+                ) as srv:
+                    with self.assertRaises(TimeoutError) as ctx:
+                        srv.request("project/list", timeout=0.25)
+
+            err_msg = str(ctx.exception)
+            self.assertIn("project/list", err_msg)
+            self.assertIn("0.2s", err_msg) if "0.2s" in err_msg else self.assertIn("0.3s", err_msg)
+            self.assertIn(f"codex_exe={sys.executable}", err_msg)
+            self.assertIn("pid=", err_msg)
+            self.assertIn("process=running", err_msg)
+            self.assertIn("locked while listing projects", err_msg)
+
+    def test_doctor_and_cli_forward_startup_timeout_and_retries(self) -> None:
+        version = {"parsed": "0.178.0", "compatible": True, "warning": None}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(bridge, "get_codex_home", return_value=tmp),
+            mock.patch.object(bridge, "find_codex_exe", return_value=sys.executable),
+            mock.patch.object(bridge, "is_codex_desktop_running", return_value=False),
+            mock.patch.object(bridge, "_check_codex_version", return_value=version),
+            mock.patch.object(bridge, "AppServerClient", autospec=True) as client,
+        ):
+            server = client.return_value.__enter__.return_value
+            server.list_projects.return_value = []
+            server.request.return_value = {"data": []}
+            report = bridge.run_doctor(startup_timeout=75.0, startup_retries=2)
+
+        client.assert_called_once_with(
+            sys.executable, timeout=75.0, startup_retries=2, quiet=True
+        )
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["startupTimeout"], 75.0)
+        self.assertEqual(report["startupRetries"], 2)
+
+        with mock.patch.object(
+            bridge, "run_task", return_value={"ok": True, "exitCode": 0}
+        ) as mock_run_task, contextlib.redirect_stdout(io.StringIO()):
+            rc = bridge.main(
+                [
+                    "run-task",
+                    "--workspace",
+                    "demo_repo",
+                    "--prompt",
+                    "Run tests",
+                    "--startup-timeout",
+                    "45",
+                    "--startup-retries",
+                    "2",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(mock_run_task.call_args.kwargs["startup_timeout"], 45.0)
+        self.assertEqual(mock_run_task.call_args.kwargs["startup_retries"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
