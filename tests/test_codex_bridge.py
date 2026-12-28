@@ -1650,5 +1650,167 @@ class TestAppServerStartupResilience(unittest.TestCase):
         self.assertEqual(mock_run_task.call_args.kwargs["startup_retries"], 2)
 
 
+class TestDefaultGeminiPlanCrossValidation(unittest.TestCase):
+    """Verify default independent Gemini plan review and core-conclusion cross-validation."""
+
+    def test_build_task_prompt_includes_gemini_plan_cross_validation_by_default_and_opt_out(self) -> None:
+        phrase = "同时独立审查 Gemini 的方案，并对 Gemini 的核心结论做交叉验证（指出成立/存疑/反例）"
+        for is_followup in (False, True):
+            with self.subTest(is_followup=is_followup):
+                prompt = bridge.build_task_prompt(
+                    workspace_dir="/tmp/demo_repo",
+                    project_name="demo_repo",
+                    mode="test-and-supplement",
+                    user_prompt="Verify discount calculation",
+                    is_followup=is_followup,
+                )
+                self.assertIn(phrase, prompt)
+                self.assertIn("4. 对 Gemini 方案的独立审查与核心结论交叉验证", prompt)
+
+        disabled_prompt = bridge.build_task_prompt(
+            workspace_dir="/tmp/demo_repo",
+            project_name="demo_repo",
+            mode="run-tests",
+            user_prompt="Run regression only",
+            review_plan=False,
+        )
+        self.assertNotIn(phrase, disabled_prompt)
+        self.assertNotIn("4. 对 Gemini 方案的独立审查与核心结论交叉验证", disabled_prompt)
+
+    def test_resolve_plan_review_defaults_env_and_explicit_override(self) -> None:
+        clean_env = {k: v for k, v in os.environ.items() if k != "CODEX_COLLAB_PLAN_REVIEW"}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            self.assertTrue(bridge.resolve_plan_review(None))
+            self.assertFalse(bridge.resolve_plan_review(False))
+
+        for raw_false in ("0", "false", "FALSE", "no", "off"):
+            with mock.patch.dict(os.environ, {"CODEX_COLLAB_PLAN_REVIEW": raw_false}, clear=False):
+                self.assertFalse(bridge.resolve_plan_review(None))
+                self.assertTrue(bridge.resolve_plan_review(True))
+
+        for raw_true in ("1", "true", "TRUE", "yes", "on", "invalid"):
+            with mock.patch.dict(os.environ, {"CODEX_COLLAB_PLAN_REVIEW": raw_true}, clear=False):
+                self.assertTrue(bridge.resolve_plan_review(None))
+
+    def test_run_task_and_cli_inject_plan_cross_validation_and_support_no_plan_review(self) -> None:
+        phrase = "同时独立审查 Gemini 的方案，并对 Gemini 的核心结论做交叉验证（指出成立/存疑/反例）"
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_log = Path(tmp) / "prompts.jsonl"
+            mock_server_code = textwrap.dedent(
+                f"""
+                import json, sys
+
+                LOG_PATH = {str(prompt_log)!r}
+                for raw in sys.stdin:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    msg = json.loads(line)
+                    req_id = msg.get("id")
+                    method = msg.get("method")
+                    params = msg.get("params") or {{}}
+                    if req_id is None:
+                        continue
+                    if method == "initialize":
+                        print(json.dumps({{"id": req_id, "result": {{"serverInfo": {{"name": "mock"}}}}}}), flush=True)
+                    elif method == "project/list":
+                        print(json.dumps({{"id": req_id, "result": {{"data": [], "nextCursor": None}}}}), flush=True)
+                    elif method == "project/create":
+                        proj = {{"id": "proj-pr-1", "name": params["name"], "roots": params["roots"]}}
+                        print(json.dumps({{"id": req_id, "result": {{"project": proj}}}}), flush=True)
+                    elif method == "thread/start":
+                        print(json.dumps({{"id": req_id, "result": {{"thread": {{"id": "thr-pr-1"}}}}}}), flush=True)
+                    elif method == "thread/resume":
+                        print(json.dumps({{"id": req_id, "result": {{"thread": {{"id": params["threadId"]}}}}}}), flush=True)
+                    elif method in ("thread/name/set", "thread/metadata/update"):
+                        print(json.dumps({{"id": req_id, "result": {{}}}}), flush=True)
+                    elif method == "turn/start":
+                        tid = params["threadId"]
+                        text = params["input"][0]["text"]
+                        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+                            fh.write(json.dumps({{"prompt": text}}, ensure_ascii=False) + "\\n")
+                        print(json.dumps({{"id": req_id, "result": {{"turn": {{"id": "turn-pr"}}}}}}), flush=True)
+                        print(json.dumps({{
+                            "method": "item/completed",
+                            "params": {{
+                                "threadId": tid,
+                                "item": {{"type": "agentMessage", "phase": "final_answer", "text": "Reviewed and tested."}},
+                            }},
+                        }}), flush=True)
+                        print(json.dumps({{
+                            "method": "turn/completed",
+                            "params": {{"threadId": tid, "turn": {{"id": "turn-pr", "status": "completed", "error": None}}}},
+                        }}), flush=True)
+                """
+            )
+            script_path = Path(tmp) / "mock_pr_server.py"
+            script_path.write_text(mock_server_code, encoding="utf-8")
+            ws_dir = Path(tmp) / "plan_review_repo"
+            ws_dir.mkdir()
+            codex_home = Path(tmp) / ".codex"
+            codex_home.mkdir()
+
+            real_popen = subprocess.Popen
+
+            def _fake_popen(cmd: list[str], *args: object, **kwargs: object) -> subprocess.Popen[str]:
+                return real_popen([sys.executable, str(script_path)], *args, **kwargs)  # type: ignore[arg-type]
+
+            clean_env = {k: v for k, v in os.environ.items() if k != "CODEX_COLLAB_PLAN_REVIEW"}
+            with mock.patch.dict(os.environ, clean_env, clear=True), mock.patch.object(
+                bridge, "find_codex_exe", return_value=sys.executable
+            ), mock.patch.object(
+                bridge, "is_codex_desktop_running", return_value=False
+            ), mock.patch.object(
+                bridge, "get_codex_home", return_value=str(codex_home)
+            ), mock.patch.object(
+                bridge.subprocess, "Popen", side_effect=_fake_popen
+            ):
+                out_default = io.StringIO()
+                with contextlib.redirect_stdout(out_default):
+                    rc1 = bridge.main(
+                        [
+                            "run-task",
+                            "--workspace",
+                            str(ws_dir),
+                            "--task-key",
+                            "pr-default",
+                            "--prompt",
+                            "Test module A",
+                            "--quiet",
+                        ]
+                    )
+                out_disabled = io.StringIO()
+                with contextlib.redirect_stdout(out_disabled):
+                    rc2 = bridge.main(
+                        [
+                            "run-task",
+                            "--workspace",
+                            str(ws_dir),
+                            "--task-key",
+                            "pr-disabled",
+                            "--prompt",
+                            "Test module B",
+                            "--no-plan-review",
+                            "--quiet",
+                        ]
+                    )
+
+            self.assertEqual(rc1, 0)
+            self.assertEqual(rc2, 0)
+            res1 = json.loads(out_default.getvalue())
+            res2 = json.loads(out_disabled.getvalue())
+            self.assertTrue(res1["planReview"])
+            self.assertFalse(res2["planReview"])
+
+            logged = [
+                json.loads(line)["prompt"]
+                for line in prompt_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(len(logged), 2)
+            self.assertIn(phrase, logged[0])
+            self.assertNotIn(phrase, logged[1])
+
+
 if __name__ == "__main__":
     unittest.main()
