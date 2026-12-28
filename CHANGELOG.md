@@ -2,6 +2,14 @@
 
 All notable changes to `codex-collab` will be documented in this file.
 
+## [1.0.5] - 2026-12-28
+
+### Added
+- **Default independent Gemini plan review & core-conclusion cross-validation**:
+  - `build_task_prompt()` and `run_task()` now inject **`同时独立审查 Gemini 的方案，并对 Gemini 的核心结论做交叉验证（指出成立/存疑/反例）`** by default (`DEFAULT_PLAN_REVIEW = True`) across both initial and follow-up turns, and require an explicit 4th summary section reporting `成立 / 存疑 / 反例` with code/test evidence.
+  - Added `planReview` boolean field to `run-task` JSON output, optional `--no-plan-review` CLI opt-out flag, and `CODEX_COLLAB_PLAN_REVIEW` environment variable support.
+  - Updated `rules/AGENTS.md`, `skills/codex-collab/SKILL.md` prompt templates, `plugin.json`, and `README.md` so Antigravity provides Gemini's plan summary & core conclusions to Codex and audits cross-validation findings during closed-loop verification.
+
 ## [1.0.4] - 2026-12-19
 
 ### Fixed

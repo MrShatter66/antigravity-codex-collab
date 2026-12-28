@@ -25,7 +25,7 @@ except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
 
-BRIDGE_VERSION = "1.0.4"
+BRIDGE_VERSION = "1.0.5"
 SUPPORTED_CODEX_CLI_MIN = "0.177.0"
 TESTED_CODEX_CLI_RANGE = ">=0.177.0, <0.180.0"
 DEFAULT_CODEX_MODEL = "gpt-6.3-astra"
@@ -33,6 +33,10 @@ DEFAULT_REASONING_EFFORT = "high"
 DEFAULT_STARTUP_TIMEOUT = 60.0
 DEFAULT_STARTUP_RETRIES = 1
 DEFAULT_STARTUP_RETRY_BACKOFF = 2.0
+DEFAULT_PLAN_REVIEW = True
+DEFAULT_CROSS_VALIDATION_INSTRUCTION = (
+    "同时独立审查 Gemini 的方案，并对 Gemini 的核心结论做交叉验证（指出成立/存疑/反例）"
+)
 SESSION_DB_FILENAME = ".antigravity-codex-collab-sessions.sqlite"
 
 _MODEL_ALIASES: dict[str, str] = {
@@ -117,6 +121,18 @@ def resolve_startup_retries(startup_retries: int | None = None) -> int:
         except ValueError:
             pass
     return DEFAULT_STARTUP_RETRIES
+
+
+def resolve_plan_review(review_plan: bool | None = None) -> bool:
+    """Resolve whether Codex must independently review and cross-validate Gemini's plan (default True)."""
+    if review_plan is not None:
+        return bool(review_plan)
+    env_val = os.environ.get("CODEX_COLLAB_PLAN_REVIEW", "").strip().lower()
+    if env_val in ("0", "false", "no", "off"):
+        return False
+    if env_val in ("1", "true", "yes", "on"):
+        return True
+    return DEFAULT_PLAN_REVIEW
 
 CLIENT_INFO = {
     "name": "antigravity-codex-bridge",
@@ -1709,8 +1725,9 @@ def build_task_prompt(
     mode: str,
     user_prompt: str,
     is_followup: bool = False,
+    review_plan: bool = DEFAULT_PLAN_REVIEW,
 ) -> str:
-    """Wrap the caller's prompt with role boundaries and reporting requirements."""
+    """Wrap the caller's prompt with role boundaries, cross-validation, and reporting requirements."""
     mode_instructions = {
         "test-and-supplement": (
             "1. 检查当前工作区已有实现代码与测试文件，识别缺失的边界条件、异常分支与回归场景。\n"
@@ -1727,6 +1744,11 @@ def build_task_prompt(
         ),
     }
     task_rules = mode_instructions[mode]
+    if review_plan:
+        task_rules = (
+            f"{task_rules}\n"
+            f"- {DEFAULT_CROSS_VALIDATION_INSTRUCTION}（请结合仓库实际代码、边界条件与实测结果给出客观依据）。"
+        )
     header = (
         "【Antigravity × 本地 Codex 协同任务（同任务衍生续跑 / 回归）】\n"
         if is_followup
@@ -1737,6 +1759,11 @@ def build_task_prompt(
         if is_followup
         else ""
     )
+    review_summary_item = (
+        "4. 对 Gemini 方案的独立审查与核心结论交叉验证（逐项注明：成立 / 存疑 / 反例，并简述代码或测试依据）。\n"
+        if review_plan
+        else ""
+    )
     return (
         f"{header}"
         f"- 当前项目：{project_name}\n"
@@ -1744,8 +1771,8 @@ def build_task_prompt(
         f"- 执行模式：{mode}\n\n"
         "职责边界：\n"
         f"{continuity_line}"
-        "- 方案设计与业务实现代码由 Antigravity 主导；除非任务明确要求修复测试代码本身，否则不要擅自重构业务架构。\n"
-        "- 如在跑测中发现业务代码存在真实 Bug，请在总结中明确指出复现条件、报错位置与建议原因，由 Antigravity 修复后复测。\n\n"
+        "- 方案设计与业务实现代码由 Antigravity（Gemini）主导；除非任务明确要求修复测试代码本身，否则不要擅自重构业务架构。\n"
+        "- 如在跑测或方案审查中发现方案假设不成立或业务代码存在真实 Bug，请在总结中明确指出复现条件、报错位置与建议原因，由 Antigravity 修复后复测。\n\n"
         "执行要求：\n"
         f"{task_rules}\n\n"
         "具体任务：\n"
@@ -1753,7 +1780,8 @@ def build_task_prompt(
         "最终回复请简明列出：\n"
         "1. 执行的完整测试命令与通过/失败统计；\n"
         "2. 新增或修改的测试文件路径；\n"
-        "3. 发现的业务代码缺陷或风险点（若无则写“无”）。\n"
+        "3. 发现的业务代码缺陷或风险点（若无则写“无”）；\n"
+        f"{review_summary_item}"
     )
 
 
@@ -1773,6 +1801,7 @@ def run_task(
     model: str | None = None,
     startup_timeout: float | None = None,
     startup_retries: int | None = None,
+    review_plan: bool | None = None,
 ) -> dict[str, Any]:
     """Ensure the Codex project exists and run a visible interactive turn."""
     codex_exe = find_codex_exe()
@@ -1783,6 +1812,7 @@ def run_task(
     ambient_conv_id = _get_ambient_conversation_id()
     resolved_model = normalize_model_name(model)
     resolved_effort = normalize_reasoning_effort(reasoning_effort)
+    resolved_plan_review = resolve_plan_review(review_plan)
     warnings: list[str] = []
 
     codex_args: list[str] = [
@@ -1924,6 +1954,7 @@ def run_task(
             mode,
             user_prompt,
             is_followup=thread_reused,
+            review_plan=resolved_plan_review,
         )
 
         try:
@@ -1988,6 +2019,7 @@ def run_task(
         "taskKey": effective_task_key,
         "model": resolved_model or None,
         "reasoningEffort": resolved_effort or None,
+        "planReview": resolved_plan_review,
         "exitCode": exit_code,
         "turnStatus": turn_res["status"],
         "commandsExecuted": turn_res["commandsExecuted"],
@@ -2222,6 +2254,17 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Suppress live progress logs on stderr.",
     )
+    run_p.add_argument(
+        "--no-plan-review",
+        dest="review_plan",
+        action="store_false",
+        default=None,
+        help=(
+            "Disable the default instruction to independently review Gemini's plan "
+            "and cross-validate its core conclusions (enabled by default; or set "
+            "CODEX_COLLAB_PLAN_REVIEW=0)."
+        ),
+    )
     _add_startup_args(run_p)
     return parser
 
@@ -2239,6 +2282,7 @@ def main(argv: list[str] | None = None) -> int:
         report = run_doctor(
             startup_timeout=args.startup_timeout,
             startup_retries=args.startup_retries,
+            review_plan=args.review_plan,
         )
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report["ok"] else 1
@@ -2265,6 +2309,7 @@ def main(argv: list[str] | None = None) -> int:
             args.project_name,
             startup_timeout=args.startup_timeout,
             startup_retries=args.startup_retries,
+            review_plan=args.review_plan,
         )
         print(json.dumps({"ok": True, "project": project_info}, ensure_ascii=False, indent=2))
         return 0
@@ -2291,6 +2336,7 @@ def main(argv: list[str] | None = None) -> int:
             quiet=args.quiet,
             startup_timeout=args.startup_timeout,
             startup_retries=args.startup_retries,
+            review_plan=args.review_plan,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return int(result.get("exitCode", 0 if result["ok"] else 1))
